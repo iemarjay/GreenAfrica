@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>GreenAfrica — Data Collection</title>
+  <style>
+    /*
+      Present-then-drop DATA COLLECTION tool.
+      Usable on the 4" panel (480x800 portrait) AND on a PC/tablet. Present an
+      item to the camera, tap its category — a short burst of frames is banked
+      under that label, training-ready. Counts update live so you can see how
+      balanced the dataset is.
+    */
+    :root { --pet: #1b5e20; --pet2: #2e7d33; --neg: #b3261e; --neg2: #c9372c; }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body { margin: 0; height: 100%; background: #0d0d0d; color: #fff; overflow: hidden;
+      font-family: -apple-system, system-ui, "Segoe UI", Roboto, sans-serif;
+      user-select: none; -webkit-user-select: none; touch-action: manipulation; }
+    body { display: flex; flex-direction: column; }
+
+    /* Live view */
+    #view { position: relative; flex: 0 0 auto; height: 42vh; background: #000; }
+    #stream { width: 100%; height: 100%; object-fit: contain; display: block; }
+    #flash { position: absolute; inset: 0; background: #fff; opacity: 0;
+      pointer-events: none; transition: opacity .08s ease; }
+    #flash.on { opacity: .55; transition: none; }
+    #hint { position: absolute; left: 0; right: 0; bottom: 0; padding: 8px 12px;
+      background: linear-gradient(transparent, rgba(0,0,0,.75)); font-size: 14px;
+      color: #eee; text-align: center; }
+
+    /* Header row */
+    #bar { display: flex; align-items: center; justify-content: space-between;
+      padding: 10px 14px; background: #151515; border-bottom: 1px solid #262626; }
+    #bar b { font-size: 16px; }
+    #total { font-size: 14px; color: #9ec7a1; }
+
+    /* Buttons grid */
+    #grid { flex: 1 1 auto; overflow-y: auto; display: grid; gap: 10px; padding: 12px;
+      grid-template-columns: repeat(2, 1fr); align-content: start; }
+    .lab { border: 0; border-radius: 16px; color: #fff; min-height: 78px;
+      padding: 10px 12px; text-align: left; font-weight: 700; line-height: 1.15;
+      display: flex; flex-direction: column; justify-content: center; gap: 4px;
+      transition: transform .05s ease, filter .05s ease; }
+    .lab:active { transform: scale(.97); filter: brightness(.85); }
+    .lab .n { font-size: 19px; }
+    .lab .c { font-size: 14px; font-weight: 600; opacity: .9; }
+    .lab.pet { background: var(--pet); }
+    .lab.pet:nth-of-type(even) { background: var(--pet2); }
+    .lab.neg { background: var(--neg); }
+    .lab.neg.alt { background: var(--neg2); }
+
+    #controls { display: flex; gap: 10px; padding: 0 12px 14px; }
+    #controls button { flex: 1; border: 0; border-radius: 14px; min-height: 52px;
+      font-size: 15px; font-weight: 700; background: #2a2a2a; color: #ddd; }
+    #controls button:active { filter: brightness(.8); }
+
+    #toast { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%);
+      background: #1b5e20; color: #fff; padding: 12px 20px; border-radius: 30px;
+      font-size: 16px; font-weight: 700; opacity: 0; pointer-events: none;
+      transition: opacity .15s ease; z-index: 50; white-space: nowrap; }
+    #toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div id="view">
+    <img id="stream" alt="camera" />
+    <div id="flash"></div>
+    <div id="hint">Present the item so it fills the frame, then tap its type</div>
+  </div>
+
+  <div id="bar">
+    <b>Data Collection</b>
+    <span id="total">0 images</span>
+  </div>
+
+  <div id="grid"><!-- buttons injected --></div>
+
+  <div id="controls">
+    <button id="refresh">Refresh counts</button>
+    <button id="kiosk-link">Open kiosk</button>
+  </div>
+
+  <div id="toast"></div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const stream = $("stream"), flash = $("flash"), toast = $("toast");
+
+    // Label taxonomy. PET = accept target (bottles, containers/plates, cups).
+    // Negatives include an "empty" background class — cheap, and teaches the
+    // model what "nothing to reward" looks like.
+    const LABELS = [
+      { key: "pet-bottle",    name: "PET Bottle",     cls: "pet" },
+      { key: "pet-container", name: "PET Container",  cls: "pet" },
+      { key: "pet-cup",       name: "PET Cup",        cls: "pet" },
+      { key: "pet-other",     name: "PET Other",      cls: "pet" },
+      { key: "hand",          name: "Hand",           cls: "neg" },
+      { key: "paper",         name: "Paper / Card",   cls: "neg alt" },
+      { key: "other",         name: "Other trash",    cls: "neg" },
+      { key: "empty",         name: "Empty",          cls: "neg alt" },
+    ];
+
+    // ---- Auto-reconnecting stream (matches kiosk behavior) ----
+    let streamRetry = null;
+    function startStream() { clearTimeout(streamRetry); stream.src = "/stream?ts=" + Date.now(); }
+    stream.addEventListener("error", () => { clearTimeout(streamRetry); streamRetry = setTimeout(startStream, 2000); });
+
+    function showToast(msg) {
+      toast.textContent = msg; toast.classList.add("show");
+      clearTimeout(showToast._t); showToast._t = setTimeout(() => toast.classList.remove("show"), 1200);
+    }
+    function doFlash() { flash.classList.add("on"); setTimeout(() => flash.classList.remove("on"), 90); }
+
+    function render(counts) {
+      const grid = $("grid");
+      grid.innerHTML = "";
+      let total = 0;
+      for (const L of LABELS) {
+        const n = counts[L.key] || 0; total += n;
+        const b = document.createElement("button");
+        b.className = "lab " + L.cls;
+        b.innerHTML = `<span class="n">${L.name}</span><span class="c">${n} saved</span>`;
+        b.addEventListener("click", () => capture(L, b));
+        grid.appendChild(b);
+      }
+      $("total").textContent = total + " images";
+    }
+
+    async function loadCounts() {
+      try { const r = await fetch("/collect/counts"); render((await r.json()).counts || {}); }
+      catch (e) { console.log("counts error", e); }
+    }
+
+    let busy = false;
+    async function capture(L, btn) {
+      if (busy) return; busy = true;
+      doFlash();
+      try {
+        const r = await fetch(`/collect/shot?label=${encodeURIComponent(L.key)}&burst=3`, { method: "POST" });
+        const j = await r.json();
+        render(j.counts || {});
+        showToast(`+${j.saved} ${L.name}`);
+      } catch (e) { showToast("Save failed"); console.log(e); }
+      finally { busy = false; }
+    }
+
+    $("refresh").addEventListener("click", loadCounts);
+    $("kiosk-link").addEventListener("click", () => location.href = "/kiosk");
+
+    startStream();
+    loadCounts();
+  </script>
+</body>
+</html>

@@ -5,7 +5,9 @@ from typing import Optional
 import cv2, numpy as np
 from .settings import settings
 from .models import state
-from .events import register_accept
+from .events import register_accept, register_reject
+from .capture import capture
+from .classifier import classifier
 
 class Detector:
     """Background thread that reads frames, runs ROI motion detection, and emits events."""
@@ -15,6 +17,7 @@ class Detector:
         self.mog2 = None
         self.last_count_time = 0.0
         self.frame_buf = deque(maxlen=1)
+        self.clean_buf = deque(maxlen=1)   # latest frame BEFORE HUD is drawn (for capture/training)
         self.debug_last_thresh = None
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
@@ -103,11 +106,33 @@ class Detector:
             else:
                 consec_hot = 0
 
-            # Trigger accept if sustained and cooldown passed
+            # Trigger if sustained and cooldown passed
             if consec_hot >= settings.CONSEC_FRAMES_REQUIRED and (now - self.last_count_time) >= settings.DETECT_COOLDOWN_S:
-                register_accept(source="auto")
+                # Interim ML gate: classify the FULL clean frame (HUD drawn
+                # below). We used to crop the padded ROI, but the entry-hole box
+                # is too tight — it only catches a blurred, partial sliver of the
+                # object. The full frame is what a present-then-drop flow shows
+                # the camera, and it's what we save/train on. Award a point only
+                # if it looks like an accept-class item; else reject. Fail-open.
+                accepted, label, conf = classifier.classify(frame)
+                if accepted:
+                    register_accept(source="auto")
+                    code = state.last_code
+                else:
+                    register_reject(source="auto")
+                    code = None
+                print(f"[gate] {'ACCEPT' if accepted else 'REJECT'} {label} {conf:.2f}")
+
+                # Capture every trigger (accepted or not) with the gate's guess,
+                # so the dataset grows and we can score the gate later.
+                capture.save_trigger(frame, settings.ROI_CX, settings.ROI_CY, settings.ROI_R,
+                                     code=code, hot_pixels=hot_pixels, source="auto",
+                                     extra={"pred": label, "conf": round(conf, 3), "accepted": accepted})
                 self.last_count_time = now
                 consec_hot = 0
+
+            # Stash the CLEAN frame (no HUD) for the labeled-capture tool.
+            self.clean_buf.append(frame.copy())
 
             # HUD overlay for tooling & store latest frame
             cv2.circle(frame, (settings.ROI_CX, settings.ROI_CY), settings.ROI_R, (0,255,0), 2)

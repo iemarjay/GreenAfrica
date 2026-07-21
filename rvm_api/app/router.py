@@ -11,6 +11,8 @@ from .models import state, event_lock
 from .events import register_accept, register_reject
 from .settings import settings
 from .factory import detector
+from .capture import capture
+from .classifier import classifier
 
 router = APIRouter()
 
@@ -24,6 +26,11 @@ def kiosk_page():
 @router.get("/kiosk/ding.mp3", include_in_schema=False)
 def kiosk_ding():
     return FileResponse(WEB_DIR / "ding.mp3", media_type="audio/mpeg")
+
+@router.get("/collect", include_in_schema=False)
+def collect_page():
+    """Labeled data-collection tool (present-then-drop): present item, tag it, bank frames."""
+    return FileResponse(WEB_DIR / "collect.html", media_type="text/html")
 
 
 # -------------------- Status --------------------
@@ -102,6 +109,79 @@ def set_roi(body: SetRoiIn):
     settings.ROI_CY = int(body.cy)
     settings.ROI_R = int(body.r)
     return read_config()
+
+# -------------------- Interim ML gate --------------------
+class ClassifierCfgIn(BaseModel):
+    enabled: Optional[bool] = None
+    conf: Optional[float] = None
+
+@router.get("/classify/status")
+def classify_status():
+    """Gate state + last decision — handy for tuning while dropping items."""
+    return classifier.status()
+
+@router.post("/classify/config")
+def classify_config(body: ClassifierCfgIn):
+    """Toggle the gate or adjust the confidence threshold live (no redeploy)."""
+    if body.enabled is not None:
+        settings.CLASSIFIER_ENABLED = body.enabled
+    if body.conf is not None:
+        settings.CLASSIFIER_CONF = float(body.conf)
+    return classifier.status()
+
+
+# -------------------- Data capture (ML phase) --------------------
+class CaptureCfgIn(BaseModel):
+    enabled: bool
+
+@router.get("/capture/stats")
+def capture_stats():
+    """Dataset progress: total samples, how many labeled, breakdown, recent records."""
+    return capture.stats()
+
+@router.post("/capture/config")
+def capture_config(body: CaptureCfgIn):
+    settings.CAPTURE_ENABLED = body.enabled
+    return {"enabled": settings.CAPTURE_ENABLED}
+
+# -------------------- Labeled collection (present-then-drop) --------------------
+@router.get("/collect/counts")
+def collect_counts():
+    """Per-label training-image counts, for the collection UI progress bars."""
+    return {"counts": capture.label_counts()}
+
+@router.post("/collect/shot")
+def collect_shot(label: str, burst: int = 3):
+    """Grab `burst` CLEAN frames and save them under the given label.
+
+    Presents-then-drop data collection: the operator holds the item to the
+    camera and taps its category; we bank a short burst so the set gets a
+    little natural variation (hand jitter, slight angle) per press.
+    """
+    burst = max(1, min(int(burst), 10))
+    saved = []
+    for i in range(burst):
+        frame = detector.clean_buf[-1] if detector.clean_buf else None
+        if frame is None:
+            raise HTTPException(status_code=503, detail="No frame available")
+        rel = capture.save_shot(frame, label)
+        if rel:
+            saved.append(rel)
+        if i < burst - 1:
+            time.sleep(0.15)  # let the detector loop refresh the clean frame
+    return {"ok": True, "label": label, "saved": len(saved), "counts": capture.label_counts()}
+
+@router.get("/capture/image/{name:path}", include_in_schema=False)
+def capture_image(name: str):
+    """Serve a captured image for review — restricted to the capture root."""
+    base = capture.root
+    target = (base / name).resolve()
+    if base != target and base not in target.parents:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(target)
+
 
 @router.post("/reseed")
 def reseed_background():
