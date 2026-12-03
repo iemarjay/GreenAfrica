@@ -456,3 +456,42 @@ export async function isBlockchainConfigured(): Promise<boolean> {
     env.HEDERA_RPC_URL
   );
 }
+
+/**
+ * Record a weighed venue pickup on the blockchain (GreenAfrica.recordPickup).
+ * venueId and sessionId are hashed to bytes32, the same way as other ids.
+ */
+export async function recordPickupOnBlockchain(
+  venueId: string,
+  sessionId: string,
+  weightGrams: number,
+  bottleCount: number,
+  evidenceURI: string
+): Promise<BlockchainResult> {
+  try {
+    const env = getServerEnv();
+    if (!env.GREEN_AFRICA_CONTRACT_ADDRESS) {
+      return { success: false, error: 'GREEN_AFRICA_CONTRACT_ADDRESS not configured' };
+    }
+
+    const { signer } = createEthersProvider();
+    const contract = createContractInstance(signer);
+
+    const tx = await contract.recordPickup(
+      stringToBytes32(venueId),
+      stringToBytes32(sessionId),
+      weightGrams,
+      bottleCount,
+      evidenceURI,
+      { gasLimit: 300000 }
+    );
+    const receipt = await tx.wait();
+    if (receipt.status !== 1) {
+      return { success: false, error: `Transaction failed with status: ${receipt.status}` };
+    }
+    return { success: true, transactionHash: receipt.hash };
+  } catch (error) {
+    console.error('Error recording pickup on blockchain:', error);
+    return { success: false, error: error instanceof Error ? error.message : 'Unknown error' };
+  }
+}

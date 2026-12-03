@@ -73,13 +73,28 @@ describe("GreenAfrica", function () {
       await expect(ga.connect(operator).registerRVM(id("X"), 0, 0, "x", "")).to.be.revertedWith("Not authorized");
     });
 
-    it("transfers ownership and rejects the zero address", async function () {
+    it("transfers ownership in two steps", async function () {
       const { ga, owner, newOwner } = await loadFixture(deploy);
-      await expect(ga.transferOwnership(ethers.ZeroAddress)).to.be.revertedWith("Zero addr");
       await expect(ga.transferOwnership(newOwner.address))
+        .to.emit(ga, "OwnershipTransferStarted").withArgs(owner.address, newOwner.address);
+      // nothing changes until the nominee accepts
+      expect(await ga.owner()).to.equal(owner.address);
+      expect(await ga.pendingOwner()).to.equal(newOwner.address);
+      await expect(ga.connect(newOwner).acceptOwnership())
         .to.emit(ga, "OwnerTransferred").withArgs(owner.address, newOwner.address);
+      expect(await ga.owner()).to.equal(newOwner.address);
+      expect(await ga.pendingOwner()).to.equal(ethers.ZeroAddress);
       await expect(ga.setPaused(true)).to.be.revertedWith("Not owner");
       await ga.connect(newOwner).setPaused(true);
+    });
+
+    it("only the nominee can accept, and the owner can cancel", async function () {
+      const { ga, stranger, newOwner } = await loadFixture(deploy);
+      await expect(ga.connect(stranger).acceptOwnership()).to.be.revertedWith("Not pending owner");
+      await ga.transferOwnership(newOwner.address);
+      await expect(ga.connect(stranger).acceptOwnership()).to.be.revertedWith("Not pending owner");
+      await ga.transferOwnership(ethers.ZeroAddress); // cancel
+      await expect(ga.connect(newOwner).acceptOwnership()).to.be.revertedWith("Not pending owner");
     });
 
     it("caps referral bps at 100%", async function () {
@@ -196,14 +211,12 @@ describe("GreenAfrica", function () {
       await expect(ga.connect(operator).recordDeposit(ALICE, RVM, 1, 10, "", S1)).to.be.revertedWith("Paused");
     });
 
-    // KNOWN GAP (audit item): sessionId is not checked for uniqueness, so the
-    // same session can be recorded twice and double-counted. This test pins the
-    // current behaviour; flip it when the contract enforces unique sessions.
-    it("KNOWN GAP: accepts a duplicate sessionId", async function () {
+    it("rejects a reused sessionId (no double counting)", async function () {
       const { ga, operator } = await loadFixture(deployWithData);
       await ga.connect(operator).recordDeposit(ALICE, RVM, 1, 10, "", S1);
-      await ga.connect(operator).recordDeposit(ALICE, RVM, 1, 10, "", S1);
-      expect((await ga.getUser(ALICE)).totalPET).to.equal(2);
+      expect(await ga.sessionUsed(S1)).to.equal(true);
+      await expect(ga.connect(operator).recordDeposit(ALICE, RVM, 1, 10, "", S1)).to.be.revertedWith("Session used");
+      expect((await ga.getUser(ALICE)).totalPET).to.equal(1);
     });
   });
 
@@ -243,13 +256,77 @@ describe("GreenAfrica", function () {
       await expect(ga.connect(operator).redeemPoints(ALICE, 1, "AIRTIME", "x", R1)).to.be.revertedWith("Paused");
     });
 
-    // KNOWN GAP (audit item): redemptionId is not checked for uniqueness.
-    it("KNOWN GAP: accepts a duplicate redemptionId", async function () {
+    it("rejects a reused redemptionId", async function () {
       const { ga, operator } = await loadFixture(deployWithData);
       await ga.connect(operator).recordDeposit(ALICE, RVM, 5, 50, "", S1);
       await ga.connect(operator).redeemPoints(ALICE, 10, "AIRTIME", "x", R1);
-      await ga.connect(operator).redeemPoints(ALICE, 10, "AIRTIME", "x", R1);
-      expect((await ga.getUser(ALICE)).points).to.equal(30);
+      await expect(ga.connect(operator).redeemPoints(ALICE, 10, "AIRTIME", "x", R1)).to.be.revertedWith("Redemption used");
+      expect((await ga.getUser(ALICE)).points).to.equal(40);
+    });
+  });
+
+  describe("venues and weighed pickups", function () {
+    const VENUE = id("IFIT-ORCHID");
+    const P1 = id("pickup-1");
+    const P2 = id("pickup-2");
+
+    async function withVenue() {
+      const ctx = await deployWithData();
+      await ctx.ga.connect(ctx.operator).registerVenue(VENUE, "i-Fitness Orchid", "ipfs://venue");
+      return ctx;
+    }
+
+    it("registers venues, rejecting duplicates, zero id and strangers", async function () {
+      const { ga, operator, stranger } = await loadFixture(withVenue);
+      const v = await ga.getVenue(VENUE);
+      expect(v.exists).to.equal(true);
+      expect(v.active).to.equal(true);
+      expect(v.name).to.equal("i-Fitness Orchid");
+      expect(await ga.allVenueIds()).to.deep.equal([VENUE]);
+      await expect(ga.connect(operator).registerVenue(VENUE, "dup", "")).to.be.revertedWith("Venue exists");
+      await expect(ga.connect(operator).registerVenue(ZERO, "zero", "")).to.be.revertedWith("venueId=0");
+      await expect(ga.connect(stranger).registerVenue(id("X"), "x", "")).to.be.revertedWith("Not authorized");
+    });
+
+    it("updates and toggles venues", async function () {
+      const { ga, operator } = await loadFixture(withVenue);
+      await expect(ga.connect(operator).updateVenue(VENUE, "Orchid (Lekki)", "m"))
+        .to.emit(ga, "VenueRegistered").withArgs(VENUE, "Orchid (Lekki)", "m");
+      await expect(ga.connect(operator).setVenueActive(VENUE, false))
+        .to.emit(ga, "VenueStatusUpdated").withArgs(VENUE, false);
+      await expect(ga.connect(operator).updateVenue(id("nope"), "", "")).to.be.revertedWith("Venue !exists");
+      await expect(ga.connect(operator).setVenueActive(id("nope"), true)).to.be.revertedWith("Venue !exists");
+    });
+
+    it("records weighed pickups and accumulates venue totals", async function () {
+      const { ga, operator } = await loadFixture(withVenue);
+      await expect(ga.connect(operator).recordPickup(VENUE, P1, 12_400, 0, "ipfs://scale-1"))
+        .to.emit(ga, "PickupRecorded").withArgs(VENUE, P1, 12_400, 0, "ipfs://scale-1", anyValue);
+      await ga.connect(operator).recordPickup(VENUE, P2, 9_600, 380, "ipfs://scale-2");
+      const v = await ga.getVenue(VENUE);
+      expect(v.totalGrams).to.equal(22_000);
+      expect(v.totalBottles).to.equal(380);
+      expect(v.pickupCount).to.equal(2);
+    });
+
+    it("validates weight, session, venue state and pause", async function () {
+      const { ga, operator, stranger } = await loadFixture(withVenue);
+      await expect(ga.connect(operator).recordPickup(VENUE, P1, 0, 0, "")).to.be.revertedWith("weight=0");
+      await expect(ga.connect(operator).recordPickup(VENUE, ZERO, 100, 0, "")).to.be.revertedWith("sessionId=0");
+      await expect(ga.connect(operator).recordPickup(id("nope"), P1, 100, 0, "")).to.be.revertedWith("Venue invalid");
+      await expect(ga.connect(stranger).recordPickup(VENUE, P1, 100, 0, "")).to.be.revertedWith("Not authorized");
+      await ga.connect(operator).setVenueActive(VENUE, false);
+      await expect(ga.connect(operator).recordPickup(VENUE, P1, 100, 0, "")).to.be.revertedWith("Venue invalid");
+      await ga.connect(operator).setVenueActive(VENUE, true);
+      await ga.setPaused(true);
+      await expect(ga.connect(operator).recordPickup(VENUE, P1, 100, 0, "")).to.be.revertedWith("Paused");
+    });
+
+    it("shares the session namespace with RVM deposits", async function () {
+      const { ga, operator } = await loadFixture(withVenue);
+      await ga.connect(operator).recordPickup(VENUE, P1, 100, 0, "");
+      await expect(ga.connect(operator).recordPickup(VENUE, P1, 100, 0, "")).to.be.revertedWith("Session used");
+      await expect(ga.connect(operator).recordDeposit(ALICE, RVM, 1, 10, "", P1)).to.be.revertedWith("Session used");
     });
   });
 });

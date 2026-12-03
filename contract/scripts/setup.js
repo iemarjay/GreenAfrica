@@ -4,8 +4,8 @@
 //   CONTRACT_ADDRESS=0x... OPERATOR_ADDRESSES=0xA,0xB \
 //     npx hardhat run scripts/setup.js --network hedera-testnet
 //
-// Set NEW_OWNER to transfer ownership last. The deployer loses admin rights
-// after that, so check the address twice.
+// Set NEW_OWNER to nominate a new owner last. Ownership is two-step: the
+// deployer stays owner until NEW_OWNER calls acceptOwnership().
 const hre = require("hardhat");
 
 async function main() {
@@ -42,7 +42,8 @@ async function main() {
     if (!ethers.isAddress(newOwner)) throw new Error(`Invalid NEW_OWNER: ${newOwner}`);
     const tx = await contract.transferOwnership(newOwner);
     await tx.wait();
-    console.log(`Ownership transferred to ${newOwner} (tx ${tx.hash})`);
+    console.log(`Ownership transfer started to ${newOwner} (tx ${tx.hash})`);
+    console.log("The new owner must call acceptOwnership() from that account to complete it.");
   }
 
   console.log(`Owner: ${await contract.owner()}`);

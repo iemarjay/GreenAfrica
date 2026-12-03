@@ -25,15 +25,17 @@ Tests run on the in-memory Hardhat network and need no keys or `.env`.
    ```bash
    CONTRACT_ADDRESS=0x... OPERATOR_ADDRESSES=0xA,0xB npm run setup:testnet
    ```
-   Set `NEW_OWNER` to transfer ownership as the last step. The deployer loses admin rights after that.
+   Set `NEW_OWNER` to nominate a new owner as the last step. The new owner then calls `acceptOwnership()` from their own account.
 
 Mainnet scripts refuse to run unless `CONFIRM_MAINNET=yes` is set.
 
-## Known gaps (pending audit)
+## Security model
 
-The tests pin these behaviours with `KNOWN GAP` cases so a fix shows up as a test change:
+- Only the owner and approved operators can write; users never hold keys.
+- Each `sessionId` (RVM deposit or venue pickup) and each `redemptionId` can be used once, so nothing is double-counted.
+- Ownership transfer is two-step (`transferOwnership` then `acceptOwnership`), so a mistyped address can't lock out the admin.
+- `pause` stops deposits, pickups and redemptions.
 
-- `recordDeposit` does not reject a reused `sessionId`, so one session can be counted twice.
-- `redeemPoints` does not reject a reused `redemptionId`.
-- Deposits carry a bottle count but no weight, so bulk venue pickups can't be recorded accurately.
-- `transferOwnership` is single-step; a typo in the new owner address loses admin control.
+## Venue pickups
+
+Venues (gyms, hotels, lounges) collect bottles in a cage that Green Africa empties and weighs. `registerVenue` adds a venue; `recordPickup(venueId, sessionId, weightGrams, bottleCount, evidenceURI)` records a weighed pickup and updates the venue totals. `bottleCount` is 0 when bottles are weighed but not counted; `evidenceURI` points at the scale photo or video.
