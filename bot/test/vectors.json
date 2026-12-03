@@ -1,0 +1,51 @@
+{
+  "root_secret_hex": "a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4",
+  "epoch_seconds": 1767225600,
+  "cases": [
+    {
+      "device_id": 0,
+      "counter": 0,
+      "points": 1,
+      "day": 250,
+      "code": "200000047T1AFBCA",
+      "display": "2000-0004-7T1A-FBCA"
+    },
+    {
+      "device_id": 7,
+      "counter": 1234,
+      "points": 5,
+      "day": 250,
+      "code": "203G9MGM7T7FN44F",
+      "display": "203G-9MGM-7T7F-N44F"
+    },
+    {
+      "device_id": 4095,
+      "counter": 65535,
+      "points": 63,
+      "day": 250,
+      "code": "3ZZZZZZW7TAAQFBB",
+      "display": "3ZZZ-ZZZW-7TAA-QFBB"
+    },
+    {
+      "device_id": 1,
+      "counter": 1,
+      "points": 1,
+      "day": 250,
+      "code": "200G00847TB8Z82T",
+      "display": "200G-0084-7TB8-Z82T"
+    },
+    {
+      "device_id": 2048,
+      "counter": 32768,
+      "points": 32,
+      "day": 250,
+      "code": "300800407TRJZ3R6",
+      "display": "3008-0040-7TRJ-Z3R6"
+    }
+  ],
+  "device_keys": {
+    "0": "97fdff927eae6a4ee1e694886659bbdb6b00e8fa84ead2d6a5dd102b4b4ffcb7",
+    "7": "e90b2933f9e55978d90d8def95d1b5272f2480dd2c235327b497d25df3fb31ec",
+    "4095": "597bfd0b47d4bdf2ece1186e6cb1f05004e68275158f732509f0c430ae3df1e8"
+  }
+}

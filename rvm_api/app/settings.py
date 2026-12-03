@@ -1,4 +1,13 @@
-from pydantic import BaseModel
+import os
+from pydantic import BaseModel, Field
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ[name])
+    except (KeyError, ValueError):
+        return default
+
 
 class Settings(BaseModel):
     # Camera
@@ -36,5 +45,37 @@ class Settings(BaseModel):
 
     # JPEG quality for tooling images
     JPEG_QUALITY: int = 80
+
+    # -- Offline vouchers / WhatsApp --------------------------------------
+    # This machine's slot in the fleet (0..4095). Provisioned per device.
+    DEVICE_ID: int = Field(default_factory=lambda: _env_int("RVM_DEVICE_ID", 0))
+    # This machine's signing key, hex (32 bytes). Derived at provisioning time
+    # from the fleet root secret, which the machine itself never holds - see
+    # bot/scripts/provision-device.mjs. The Worker re-derives the same value,
+    # which is the whole reason an offline code verifies.
+    DEVICE_KEY_HEX: str = Field(
+        default_factory=lambda: os.environ.get("RVM_DEVICE_KEY", "")
+    )
+    # Bot number in wa.me form (digits only, country code, no +).
+    WA_BOT_NUMBER: str = Field(
+        default_factory=lambda: os.environ.get("RVM_WA_NUMBER", "")
+    )
+
+    @property
+    def device_key(self) -> bytes:
+        """The provisioned key, or a deterministic dev key derived from zeros.
+
+        The fallback keeps a fresh checkout runnable; it is not a secret and
+        the service warns loudly when it is in use.
+        """
+        if self.DEVICE_KEY_HEX:
+            return bytes.fromhex(self.DEVICE_KEY_HEX)
+        from .voucher import derive_device_key
+
+        return derive_device_key(b"\x00" * 32, self.DEVICE_ID)
+
+    @property
+    def has_provisioned_key(self) -> bool:
+        return bool(self.DEVICE_KEY_HEX)
 
 settings = Settings()

@@ -1,0 +1,46 @@
+# WhatsApp gateway.
+#
+# WAHA drives a real WhatsApp Web session, so this container IS the bot's phone
+# number: its session volume is the login. Losing the volume means re-pairing by
+# QR; copying it elsewhere means someone else is now that number. Back it up,
+# and keep the port off the public internet - the Worker is the only thing that
+# should reach it.
+#
+#   cp .env.docker.example .env.docker && edit
+#   docker compose --env-file .env.docker up -d
+#   open http://localhost:3000/dashboard  -> scan the QR to pair
+services:
+  waha:
+    image: devlikeapro/waha:latest
+    container_name: greenafrica-waha
+    restart: unless-stopped
+    ports:
+      # Bound to loopback. Put a TLS terminator in front, or expose it through a
+      # tunnel, before pointing WHATSAPP_HOOK_URL at a deployed Worker.
+      - "127.0.0.1:3000:3000"
+    environment:
+      # Where the Worker listens. Must be reachable FROM this container.
+      WHATSAPP_HOOK_URL: ${BOT_WEBHOOK_URL}
+      # Inbound messages only. "message.any" also echoes our own sends, which
+      # would have the bot answer itself.
+      WHATSAPP_HOOK_EVENTS: message
+      # Signs every webhook. Must equal the Worker's WEBHOOK_SECRET or the
+      # Worker answers 401 - which is the intended failure, not a misconfig to
+      # work around.
+      WHATSAPP_HOOK_HMAC_KEY: ${WEBHOOK_SECRET}
+      # Guards the send API the Worker calls back into.
+      WHATSAPP_API_KEY: ${GATEWAY_API_KEY}
+      WHATSAPP_RESTART_ALL_SESSIONS: "True"
+      WHATSAPP_DEFAULT_ENGINE: WEBJS
+      TZ: Africa/Lagos
+    volumes:
+      - waha-sessions:/app/.sessions
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+
+volumes:
+  waha-sessions:
