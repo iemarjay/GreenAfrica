@@ -69,7 +69,7 @@ Required environment variables in `.env.local`:
 # Hedera Blockchain Configuration
 HEDERA_NETWORK=testnet
 HEDERA_OPERATOR_ID=your_operator_account_id
-HEDERA_OPERATOR_KEY=0x653a4a5f68e53fcddec258805fad3e36c8bef95dbc3061560683586839e64952
+HEDERA_OPERATOR_KEY=your_operator_private_key
 HEDERA_CONTRACT_ID=0x668a877dcc604eb95d448fe2e3a3a30b5f379073
 
 # Firebase Admin SDK Configuration
