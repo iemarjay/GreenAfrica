@@ -1,0 +1,76 @@
+# Kamal 2 deploy config for the GreenAfrica webapp (Next.js 15 standalone).
+#
+# Target: the amp10 EC2 box (AWS profile amp10-deploy, us-east-2, t4g arm64)
+# that already runs the PanelPay backend, the PanelPay web app and Xmutual. Its
+# kamal-proxy fronts all of them by hostname; nothing here touches the other
+# apps' containers.
+#
+# Secrets split in two, because Next.js needs them at different times:
+#   - build time: NEXT_PUBLIC_* are inlined into the client bundle, so they are
+#     handed to `docker build` as the WEBAPP_BUILD_ENV secret (see
+#     .kamal/secrets and the Dockerfile).
+#   - run time: the server-side keys live only on the server, in
+#     /home/ubuntu/.greenafrica/webapp.env (owner-only), passed to the
+#     container with Docker's --env-file. To change one: edit that file on the
+#     server, then redeploy.
+service: greenafrica-webapp
+# Private ECR repo in the amp10 account (us-east-2). Repo path only;
+# registry.server below supplies the host.
+image: greenafrica-webapp
+
+servers:
+  web:
+    hosts:
+      - 77.113.150.108
+    options:
+      env-file: /home/ubuntu/.greenafrica/webapp.env
+      # The box has 1 GB RAM shared by four apps now; cap Next.js so a spike
+      # can't starve the others (its 2 GB swap absorbs short bursts).
+      memory: 300m
+
+ssh:
+  user: ubuntu
+  keys_only: true
+  # The instance's EC2 key pair, the same one that reaches the other apps.
+  keys:
+    - ~/.ssh/xmutual-kamal
+
+# Register with the box's kamal-proxy for host-based routing + automatic TLS.
+# app.greenafrica.earth must be a DNS-only (grey cloud) A record to this box in
+# Cloudflare, so Let's Encrypt's HTTP-01 challenge reaches kamal-proxy directly
+# instead of being answered by Cloudflare's edge.
+proxy:
+  ssl: true
+  host: app.greenafrica.earth
+  app_port: 3000
+  # No /up route in this app; the root page renders and returns 200.
+  healthcheck:
+    path: /
+
+# ECR registry in the amp10 account. The username is literally "AWS"; the
+# password is a 12-hour token from `aws ecr get-login-password`
+# (see .kamal/secrets).
+registry:
+  server: 963348789065.dkr.ecr.us-east-2.amazonaws.com
+  username: AWS
+  password:
+    - KAMAL_REGISTRY_PASSWORD
+
+# The box is arm64 (t4g), and so is the Mac that builds this, so the build is
+# native with no emulation.
+builder:
+  arch: arm64
+  # No `context:` on purpose. Left unset, Kamal builds in git-clone mode: it
+  # clones the repo root to a temp dir, resets it to HEAD and builds from
+  # <clone>/GreenAfrica/webapp, so the image always matches a committed
+  # revision. That also keeps the image version a plain git SHA while the rest
+  # of this monorepo carries uncommitted work, since the clone sits at HEAD.
+  # Set `context: .` only to build the working tree instead.
+
+  # One plain image per version (no attestation manifests), so an ECR
+  # lifecycle rule can prune whole versions.
+  provenance: false
+  sbom: false
+  # Mounted only for the `next build` layer; never written into the image.
+  secrets:
+    - WEBAPP_BUILD_ENV
