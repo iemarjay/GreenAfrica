@@ -1,0 +1,43 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "greenafrica-bot",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-08-01",
+  // nodejs_compat is required by @hashgraph/sdk's dependencies (Buffer, etc).
+  // The SDK's *transport* is the browser gRPC-Web build - see src/lib/hedera-sdk.ts.
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "greenafrica",
+      "database_id": "REPLACE_WITH_D1_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  "r2_buckets": [
+    { "binding": "MEDIA", "bucket_name": "greenafrica-bot-media" }
+  ],
+
+  "ai": { "binding": "AI" },
+
+  // Drains the chain outbox. Every minute is well inside the free tier and
+  // bounds worst-case settlement latency when the inline attempt fails.
+  "triggers": { "crons": ["* * * * *"] },
+
+  "vars": {
+    "GATEWAY_KIND": "waha",
+    "GATEWAY_URL": "http://localhost:3000",
+    "GATEWAY_SESSION": "default",
+    "HEDERA_NETWORK": "testnet",
+    "GREEN_AFRICA_CONTRACT_ID": "0.0.6779400",
+    "GREENPOINTS_TOKEN_ID": "0.0.6919030",
+    "HCS_TOPIC_ID": "",
+    "AI_MODEL": "@cf/meta/llama-3.1-8b-instruct",
+    "VOUCHER_MAX_AGE_DAYS": "30",
+    "POINTS_PER_BOTTLE": "1",
+    "REFERRAL_POINTS": "10"
+  }
+}

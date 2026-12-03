@@ -85,7 +85,7 @@
   <div class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
     <div class="card">
       <button class="close touch" id="close" aria-label="Close">&times;</button>
-      <h2 id="modal-title">Scan QR code with the GreenAfrica app</h2>
+      <h2 id="modal-title">Scan to claim on WhatsApp</h2>
       <div class="qr-box"><img id="qr" alt="Reward QR code" /></div>
       <div class="code" id="code" hidden></div>
       <button class="btn-green touch" id="reset">Reset &amp; Close</button>
@@ -159,6 +159,7 @@
         lastPoints = pts;
         pointsValue.textContent = pts;
         window.__lastCode = json.last_code || null;
+        window.__voucherRaw = json.voucher_raw || null;
       } catch (e) {
         // API unreachable — mark it so the next successful poll reconnects the
         // stream, and show the operator we're recovering.
@@ -170,13 +171,33 @@
     }
 
     // ---- Done / QR modal ----
-    function openModal() {
-      const code = window.__lastCode;
-      $("qr").src = "/qr.png" + (code ? "?code=" + encodeURIComponent(code) : "");
+    // Done closes out the session: the API mints ONE signed voucher for the
+    // whole session and keeps returning it until Reset, so reopening this
+    // modal never issues a second redeemable code.
+    async function openModal() {
       const codeEl = $("code");
-      if (code) { codeEl.textContent = "Code: " + code; codeEl.hidden = false; }
-      else { codeEl.hidden = true; }
+      $("qr").removeAttribute("src");
+      codeEl.textContent = "Getting your code…";
+      codeEl.hidden = false;
       modal.classList.add("show");
+
+      let voucher = null;
+      try {
+        const res = await fetch("/session/voucher", { method: "POST" });
+        voucher = await res.json();
+      } catch (e) {
+        console.log("voucher error", e);
+      }
+
+      if (voucher && voucher.ok) {
+        window.__voucherRaw = voucher.raw;
+        $("qr").src = "/qr.png?code=" + encodeURIComponent(voucher.raw) + "&t=" + Date.now();
+        codeEl.textContent = "Code: " + voucher.code;
+      } else if (voucher && voucher.points === 0) {
+        codeEl.textContent = "No bottles yet — drop one in first.";
+      } else {
+        codeEl.textContent = "Could not get a code. Try again.";
+      }
     }
     function closeModal() { modal.classList.remove("show"); }
 
@@ -188,6 +209,7 @@
 
     $("reset").addEventListener("click", async () => {
       try { await fetch("/reset", { method: "POST" }); } catch (e) { console.log("reset error", e); }
+      window.__voucherRaw = null;
       lastPoints = 0;
       pointsValue.textContent = 0;
       closeModal();

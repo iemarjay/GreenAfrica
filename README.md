@@ -30,17 +30,24 @@ GreenAfrica's vision is to unlock a circular economy where every PET bottle keep
 | `rvm`      | Technician-facing mobile interface for provisioning RVMs and supervising sessions                 | Expo Router, React Native, TypeScript | Device onboarding flows, maintenance tools                             |
 | `webapp`   | Consumer web experience for recyclers to view their impact, redeem rewards, and onboard referrals | Next.js 15, Tailwind, Firebase        | Responsive dashboard, reward flows, analytics                          |
 | `website`  | Public marketing site — home, how it works, brands, partners, technology, about, contact          | Astro, Tailwind CSS v4                | Static site in `website/dist`                                          |
+| `bot`      | WhatsApp claim/redeem bot — the path an offline machine's rewards actually reach recyclers by      | Cloudflare Workers, D1, R2, Workers AI | Signed-voucher verifier, Hedera settlement outbox, WAHA gateway compose |
 
 ### Operational Flow
 
 ![Archtecture Diagram](/achitecture-diagram.png)
 `GreenAfrica Archtecture Diagram`
 
-1. The vending machine runs the `rvm_api`, which watches the region of interest on camera and emits bottle acceptance events with QR codes and session metadata.
-2. Accepted events trigger on-board logic that mints Green Points and calls the Hedera smart contract via secure operator keys, anchoring deposit details (RVM, recycler, location, media hash).
-3. A hashed summary of each deposit is also published to a Hedera Consensus Service topic for immutable compliance trails and third-party verification.
-4. The Next.js webapp consumes both the contract state (Green Points balance, lifetime PET count) and the consensus topic feed via Mirror Node, presenting live dashboards to recyclers and sponsors.
-5. Referral payouts and airtime/data redemptions are executed as atomic contract transactions, with fulfillment receipts returned to Firebase for messaging and CRM automation.
+The machines are **offline**. They carry no uplink, so a session's reward is
+issued as a self-verifying signed voucher and claimed later over WhatsApp — see
+`bot/README.md` for the format and why it has to work that way.
+
+1. The vending machine runs the `rvm_api`, which watches the region of interest on camera and counts accepted bottles into a session.
+2. Tapping *Done* mints one HMAC-signed voucher for the session total and shows it as a QR that deep-links into WhatsApp with the code pre-filled. Nothing leaves the machine.
+3. The `bot` Worker verifies the voucher's signature, enforces single use in D1, and credits the recycler immediately — before any chain work.
+4. A settlement outbox then mints Green Points on HTS and calls `recordDeposit`, anchoring deposit details (RVM, recycler, points, session) with the operator key.
+5. A hashed summary of each deposit is published to a Hedera Consensus Service topic for immutable compliance trails and third-party verification.
+6. Redemptions burn points and pay out airtime through the provider, with the debit reversed automatically if the payout fails.
+7. The Next.js webapp reads contract state and the consensus feed via Mirror Node for recycler and sponsor dashboards. It still keys off Firestore, so bot users do not appear there yet — see the gaps in `bot/README.md`.
 
 ### Key On-Chain Records
 
