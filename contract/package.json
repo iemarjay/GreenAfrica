@@ -6,5 +6,14 @@
   },
   "dependencies": {
     "dotenv": "^17.2.2"
+  },
+  "scripts": {
+    "compile": "hardhat compile",
+    "test": "hardhat test",
+    "coverage": "hardhat coverage",
+    "deploy:testnet": "hardhat run scripts/deploy.js --network hedera-testnet",
+    "deploy:mainnet": "hardhat run scripts/deploy.js --network hedera-mainnet",
+    "setup:testnet": "hardhat run scripts/setup.js --network hedera-testnet",
+    "setup:mainnet": "hardhat run scripts/setup.js --network hedera-mainnet"
   }
 }
