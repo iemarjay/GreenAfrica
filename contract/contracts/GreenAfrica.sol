@@ -26,6 +26,7 @@ contract GreenAfrica {
     // Access control (admin + ops)
     // ----------------------------
     address public owner;
+    address public pendingOwner; // two-step ownership transfer
     mapping(address => bool) public operators;
     bool    public paused;
 
@@ -71,6 +72,18 @@ contract GreenAfrica {
         uint256 totalPET;         // lifetime PET count
     }
 
+    // A venue is an unmanned collection point (gym, hotel, lounge) where
+    // bottles collect in a cage and Green Africa picks up and weighs them.
+    struct Venue {
+        bool    exists;
+        bool    active;
+        string  name;
+        string  metaURI;          // optional extra info (address, contact, cage spec)
+        uint256 totalGrams;       // lifetime weighed PET
+        uint256 totalBottles;     // lifetime bottle count, where counted
+        uint256 pickupCount;
+    }
+
     // ----------------------------
     // Storage
     // ----------------------------
@@ -78,14 +91,23 @@ contract GreenAfrica {
     mapping(bytes32 => User)  public users;
     mapping(bytes32 => bytes32) public referralCodeToUser; // code => recyclerId
 
+    mapping(bytes32 => Venue) public venues;
+
+    // Replay protection: each session / redemption id can be used once.
+    // RVM deposits and venue pickups share the session namespace.
+    mapping(bytes32 => bool) public sessionUsed;
+    mapping(bytes32 => bool) public redemptionUsed;
+
     bytes32[] public rvmIds;     // enumerable for convenience (small scale)
     bytes32[] public userIds;    // enumerable for convenience (small scale)
+    bytes32[] public venueIds;   // enumerable for convenience (small scale)
 
     // ----------------------------
     // Events (Mirror Node friendly)
     // ----------------------------
     event AdminUpdated(address indexed who, bool isOperator);
     event OwnerTransferred(address indexed oldOwner, address indexed newOwner);
+    event OwnershipTransferStarted(address indexed currentOwner, address indexed pendingOwner);
     event Paused(bool indexed value);
 
     event ReferralConfigUpdated(uint16 bps);
@@ -119,6 +141,18 @@ contract GreenAfrica {
         bytes32 indexed referrerId,
         bytes32 indexed referredId,
         uint256 rewardPoints
+    );
+
+    event VenueRegistered(bytes32 indexed venueId, string name, string metaURI);
+    event VenueStatusUpdated(bytes32 indexed venueId, bool indexed active);
+
+    event PickupRecorded(
+        bytes32 indexed venueId,
+        bytes32 indexed sessionId,
+        uint256 weightGrams,
+        uint256 bottleCount,      // 0 when not counted
+        string  evidenceURI,      // scale photo / video reference
+        uint256 timestamp
     );
 
     event PointsAdjusted(
@@ -157,11 +191,20 @@ contract GreenAfrica {
         emit AdminUpdated(who, isOp);
     }
 
+    /// Step 1: nominate a new owner. Nothing changes until they accept.
+    /// Nominating address(0) cancels a pending transfer.
     function transferOwnership(address newOwner) external onlyOwner {
-        require(newOwner != address(0), "Zero addr");
+        pendingOwner = newOwner;
+        emit OwnershipTransferStarted(owner, newOwner);
+    }
+
+    /// Step 2: the nominated owner accepts, proving they control the key.
+    function acceptOwnership() external {
+        require(msg.sender == pendingOwner && msg.sender != address(0), "Not pending owner");
         address old = owner;
-        owner = newOwner;
-        emit OwnerTransferred(old, newOwner);
+        owner = msg.sender;
+        pendingOwner = address(0);
+        emit OwnerTransferred(old, msg.sender);
     }
 
     function setReferralBps(uint16 bps) external onlyOwner {
@@ -303,11 +346,14 @@ contract GreenAfrica {
         require(petCount > 0, "pet=0");
         require(pointsAwarded > 0, "points=0");
         require(sessionId != bytes32(0), "sessionId=0");
+        require(!sessionUsed[sessionId], "Session used");
 
         User storage u = users[recyclerId];
         require(u.exists, "User !exists");
         RVM storage rvm = rvms[rvmId];
         require(rvm.exists && rvm.active, "RVM invalid");
+
+        sessionUsed[sessionId] = true;
 
         // Update user
         u.totalPET += petCount;
@@ -376,11 +422,13 @@ contract GreenAfrica {
     ) external onlyWriter whenNotPaused {
         require(points > 0, "points=0");
         require(redemptionId != bytes32(0), "redemptionId=0");
+        require(!redemptionUsed[redemptionId], "Redemption used");
 
         User storage u = users[recyclerId];
         require(u.exists, "User !exists");
         require(u.points >= points, "Insufficient points");
 
+        redemptionUsed[redemptionId] = true;
         u.points -= points;
 
         emit PointsRedeemed(
@@ -395,8 +443,93 @@ contract GreenAfrica {
     }
 
     // ----------------------------
+    // Venues (gyms, hotels, lounges)
+    // ----------------------------
+    function registerVenue(
+        bytes32 venueId,
+        string calldata name,
+        string calldata metaURI
+    ) external onlyWriter {
+        require(venueId != bytes32(0), "venueId=0");
+        require(!venues[venueId].exists, "Venue exists");
+
+        Venue storage v = venues[venueId];
+        v.exists  = true;
+        v.active  = true;
+        v.name    = name;
+        v.metaURI = metaURI;
+        venueIds.push(venueId);
+        emit VenueRegistered(venueId, name, metaURI);
+    }
+
+    function updateVenue(
+        bytes32 venueId,
+        string calldata name,
+        string calldata metaURI
+    ) external onlyWriter {
+        Venue storage v = venues[venueId];
+        require(v.exists, "Venue !exists");
+        v.name    = name;
+        v.metaURI = metaURI;
+        emit VenueRegistered(venueId, name, metaURI);
+    }
+
+    function setVenueActive(bytes32 venueId, bool active) external onlyWriter {
+        Venue storage v = venues[venueId];
+        require(v.exists, "Venue !exists");
+        v.active = active;
+        emit VenueStatusUpdated(venueId, active);
+    }
+
+    /**
+     * Record a weighed pickup from a venue cage.
+     * - weightGrams comes from a certified scale; evidenceURI points at the
+     *   photo/video of the reading.
+     * - bottleCount is optional (0 when bottles were weighed, not counted).
+     * - sessionId must be unique across deposits and pickups.
+     */
+    function recordPickup(
+        bytes32 venueId,
+        bytes32 sessionId,
+        uint256 weightGrams,
+        uint256 bottleCount,
+        string calldata evidenceURI
+    ) external onlyWriter whenNotPaused {
+        require(weightGrams > 0, "weight=0");
+        require(sessionId != bytes32(0), "sessionId=0");
+        require(!sessionUsed[sessionId], "Session used");
+
+        Venue storage v = venues[venueId];
+        require(v.exists && v.active, "Venue invalid");
+
+        sessionUsed[sessionId] = true;
+        v.totalGrams   += weightGrams;
+        v.totalBottles += bottleCount;
+        v.pickupCount  += 1;
+
+        emit PickupRecorded(venueId, sessionId, weightGrams, bottleCount, evidenceURI, block.timestamp);
+    }
+
+    // ----------------------------
     // Reads
     // ----------------------------
+    function getVenue(bytes32 venueId) external view returns (
+        bool exists,
+        bool active,
+        string memory name,
+        string memory metaURI,
+        uint256 totalGrams,
+        uint256 totalBottles,
+        uint256 pickupCount
+    ) {
+        Venue storage v = venues[venueId];
+        return (v.exists, v.active, v.name, v.metaURI, v.totalGrams, v.totalBottles, v.pickupCount);
+    }
+
+    function allVenueIds() external view returns (bytes32[] memory) {
+        return venueIds;
+    }
+
     function getUser(bytes32 recyclerId) external view returns (
         bool exists,
         bytes32 _recyclerId,

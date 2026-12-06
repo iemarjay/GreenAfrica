@@ -92,7 +92,7 @@ Required environment variables:
 # Hedera Configuration
 HEDERA_NETWORK=testnet
 HEDERA_OPERATOR_ID=0.0.6757140
-HEDERA_OPERATOR_KEY=0x653a4a5f68e53fcddec258805fad3e36c8bef95dbc3061560683586839e64952
+HEDERA_OPERATOR_KEY=your_operator_private_key
 
 # Token Configuration
 GREENPOINTS_TOKEN_ID=0.0.6919030        # Hedera token ID
