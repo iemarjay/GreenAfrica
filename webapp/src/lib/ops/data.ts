@@ -18,7 +18,7 @@ export const venues: Venue[] = [
     pickupEveryDays: 30,
     cage: { widthM: 2, depthM: 3, roofed: true, locked: true },
     notes:
-      'First corporate client. 1 to 2 month pilot. Branch offered a 2m x 3m space and asked for monthly pickup. Cleaners keep earning: paid per bag at a rate agreed with them. Collect within 1 day if the branch reports the cage close to full.',
+      'First corporate client. 1 to 2 month pilot. Branch offered a 2m x 3m space and asked for monthly pickup. Collect within 1 day if the branch reports the cage close to full.',
     pickups: [],
   },
   {
@@ -28,7 +28,7 @@ export const venues: Venue[] = [
     area: 'Lekki–Epe corridor',
     stage: 'proposal_requested',
     contact: 'Managing Director (via staff)',
-    notes: 'Same owner. Currently sells bottles to an existing buyer. Wants a proposal addressed to the MD.',
+    notes: 'Same owner. Wants a proposal addressed to the MD.',
     pickups: [],
   },
   {
