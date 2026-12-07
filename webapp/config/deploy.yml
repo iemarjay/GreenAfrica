@@ -43,9 +43,11 @@ proxy:
   ssl: true
   host: app.greenafrica.earth
   app_port: 3000
-  # No /up route in this app; the root page renders and returns 200.
+  # Not `/`: that route is a 307 to /login (see src/app/page.tsx), and
+  # kamal-proxy only treats a 2xx as healthy. /login is the real landing page,
+  # renders without a session and returns 200, so it stands in for /up.
   healthcheck:
-    path: /
+    path: /login
 
 # ECR registry in the amp10 account. The username is literally "AWS"; the
 # password is a 12-hour token from `aws ecr get-login-password`
