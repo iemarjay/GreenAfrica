@@ -1,0 +1,19 @@
+# Keep the build context small and keep secrets out of it. The build gets its
+# env from the WEBAPP_BUILD_ENV BuildKit secret, not from a copied .env file,
+# so .env* is excluded here on purpose.
+.env
+.env.*
+.kamal/
+node_modules
+.next
+out
+build
+.git
+.gitignore
+Dockerfile
+.dockerignore
+npm-debug.log*
+*.tsbuildinfo
+.DS_Store
+docs
+README.md
