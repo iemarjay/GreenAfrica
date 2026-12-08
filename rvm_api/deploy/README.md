@@ -73,3 +73,66 @@ once the API answers `/status`.
 
 If you'd rather not use labwc autostart, run it as a Wayland user service that
 starts after the desktop — but autostart is simplest for a single-purpose kiosk.
+
+## Voucher provisioning (WhatsApp claims)
+
+Since the WhatsApp bot landed, the code on the kiosk screen is a **signed
+offline voucher**, not a random string. The Worker verifies it against a key
+derived from a fleet root secret, so an unprovisioned machine signs with a
+well-known dev key and its codes are forgeable. `rvm.service` logs a warning at
+startup when that is the case.
+
+Get the machine's environment from the bot repo:
+
+```bash
+cd bot && node scripts/provision-device.mjs --device 7 --label "Ikeja bus park"
+```
+
+Then install it as a systemd drop-in so the values survive a redeploy:
+
+```bash
+sudo mkdir -p /etc/systemd/system/rvm.service.d /var/lib/greenafrica
+sudo chown iemarjay /var/lib/greenafrica
+sudo tee /etc/systemd/system/rvm.service.d/10-voucher.conf >/dev/null <<'CONF'
+[Service]
+Environment=RVM_DEVICE_ID=7
+Environment=RVM_DEVICE_KEY=<from provision-device.mjs>
+Environment=RVM_WA_NUMBER=2348012345678
+Environment=RVM_STATE_DIR=/var/lib/greenafrica
+CONF
+sudo systemctl daemon-reload && sudo systemctl restart rvm.service
+```
+
+The machine holds **only its own derived key** — never the fleet root secret.
+That is deliberate: a unit in a bus park is physically reachable, and a Pi
+holding the root would let one stolen machine forge vouchers for every other
+machine in the fleet.
+
+### The counter file
+
+`$RVM_STATE_DIR/voucher_counter` is the one piece of RVM state that must
+survive power cuts. Each voucher carries a counter the Worker rejects on
+reuse, so a counter that goes backwards silently burns real rewards.
+
+- Every issue fsyncs the file (and its directory) before the code reaches the screen.
+- Startup skips forward by 64, so a batch of writes lost to a hard power cut
+  can never hand back a counter that already went out.
+
+Losing the file is therefore **safe** — the service skips ahead and carries on,
+wasting a little counter space. Restoring an **older copy** of it is not: that
+reissues counters whose codes are already spent, and those claims will be
+rejected as replays. Do not include it in a restore-from-backup.
+
+At ~200 sessions a day the 16-bit counter lasts about 11 months per device id;
+exhausting it raises a clear error and needs a new `RVM_DEVICE_ID`.
+
+### Checking a machine
+
+```bash
+curl -s localhost:5000/status | jq          # voucher_raw is null until Done
+curl -sX POST localhost:5000/session/voucher | jq   # mints (idempotent until /reset)
+```
+
+`/session/voucher` is deliberately idempotent: the recycler can reopen the QR
+without burning a second counter or getting a second redeemable code. `/reset`
+starts a fresh session; any voucher already minted stays redeemable.

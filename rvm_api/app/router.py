@@ -3,12 +3,12 @@ from fastapi.responses import StreamingResponse, FileResponse
 from pydantic import BaseModel
 from typing import Optional
 from pathlib import Path
-import io, qrcode, cv2, time
+import io, qrcode, cv2, time, urllib.parse
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
 from .models import state, event_lock
-from .events import register_accept, register_reject
+from .events import register_accept, register_reject, finalise_session, reset_session
 from .settings import settings
 from .factory import detector
 
@@ -32,6 +32,7 @@ class StatusOut(BaseModel):
     points: int
     last_event: Optional[str] = None
     last_code: Optional[str] = None
+    voucher_raw: Optional[str] = None
 
 @router.get("/status", response_model=StatusOut)
 def get_status():
@@ -43,29 +44,67 @@ def get_status():
 @router.post("/event/accept")
 def accept_event():
     register_accept(source="manual")
-    return {"ok": True, "code": state.last_code, "points": state.points}
+    return {"ok": True, "points": state.points}
+
+
+class VoucherOut(BaseModel):
+    ok: bool
+    code: Optional[str] = None        # hyphenated, for reading aloud / typing
+    raw: Optional[str] = None         # unhyphenated, for the QR deep link
+    points: int
+    claim_url: Optional[str] = None
+
+
+@router.post("/session/voucher", response_model=VoucherOut)
+def issue_voucher():
+    """Close out the session and mint its signed voucher.
+
+    Idempotent until /reset — the recycler can reopen the QR without burning
+    a second counter.
+    """
+    raw, display, points = finalise_session()
+    if raw is None:
+        return VoucherOut(ok=False, points=0)
+    return VoucherOut(ok=True, code=display, raw=raw, points=points, claim_url=_claim_url(raw))
 
 @router.post("/event/reject")
 def reject_event():
     register_reject(source="manual")
     return {"ok": True}
 
+def _claim_url(raw_code: str) -> str:
+    """Deep link that opens WhatsApp with the claim pre-typed.
+
+    Scanning this is the whole point: the recycler never types the code, and
+    the bot receives it from a number we can already identify.
+    """
+    if settings.WA_BOT_NUMBER:
+        text = urllib.parse.quote(f"CLAIM {raw_code}")
+        return f"https://wa.me/{settings.WA_BOT_NUMBER}?text={text}"
+    # No bot number provisioned — fall back to the web dashboard.
+    return f"https://greenafrica.earth/dashboard?code={raw_code}"
+
+
 @router.get("/qr.png")
 def qr_png(code: Optional[str] = None):
-    code = code or state.last_code or "NO-CODE"
-    points = state.points or 0
-    img = qrcode.make(f"http://greenafrica.earth/dashboard?code={code}&points={points}")
+    """QR for the current session's voucher.
+
+    Mints the voucher if the kiosk asked for the QR without calling
+    /session/voucher first, so the image is never a dead end.
+    """
+    raw = code or state.voucher_raw
+    if raw is None:
+        raw, _display, _points = finalise_session()
+    if raw is None:
+        raise HTTPException(status_code=409, detail="No bottles in this session yet")
+    img = qrcode.make(_claim_url(raw))
     buf = io.BytesIO(); img.save(buf, format="PNG")
     return Response(content=buf.getvalue(), media_type="image/png")
 
 @router.post("/reset")
 def reset_status():
-    """Reset points, message, and last event/code back to initial state."""
-    with event_lock:
-        state.points = 0
-        state.message = "Ready"
-        state.last_event = None
-        state.last_code = None
+    """Start a fresh session. Any voucher already minted stays redeemable."""
+    reset_session()
     return {"ok": True, "message": "State reset", "points": state.points}
     
 
